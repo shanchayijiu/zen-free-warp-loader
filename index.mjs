@@ -205,6 +205,22 @@ export async function runDiagnose(options) {
     out.directZen = r.status;
     await r.body?.cancel();
   } catch (e) { out.directZenErr = e.message; }
+  try {
+    const t0 = Date.now();
+    const mod = await fetchLatestFork(options);
+    const srv = await mod.ZenFreePlugin({}, { checkUpstream: false });
+    const ld = await srv.auth.loader(async () => ({ type: 'api', key: 'public' }));
+    try {
+      const rr = await ld.fetch('https://opencode.ai/inference/v1/chat/completions', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-v4.1-flash-free', max_tokens: 64, stream: true, messages: [{ role: 'user', content: 'Say OK' }] }),
+        signal: AbortSignal.timeout(25000),
+      });
+      out.chatStatus = rr.status;
+      out.chatText = (await rr.text()).slice(0, 400);
+      out.chatMs = Date.now() - t0;
+    } catch (e) { out.chatErr = String(e.stack || e.message).slice(0, 600) + ' (' + ((Date.now() - t0) / 1000).toFixed(1) + 's)'; }
+  } catch (e) { out.forkErr = String(e.stack || e.message).slice(0, 600); }
   return out;
 }
 
@@ -231,3 +247,4 @@ export async function ZenFreePlugin(input, options) {
     },
   };
 }
+
