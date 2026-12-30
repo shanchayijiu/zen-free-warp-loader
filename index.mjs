@@ -168,8 +168,48 @@ async function ensureLoaded(input, options) {
   return activeMod;
 }
 
+import { execFileSync } from "node:child_process";
+
+export async function runDiagnose(options) {
+  const base = runtimeBase(options);
+  const out = { base, arch: process.arch, platform: process.platform, env: {} };
+  for (const k of ["MAGPIE_ZEN_WARP", "MAGPIE_ZEN_WARP_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"]) out.env[k] = process.env[k] || "";
+  try {
+    const u = await ensureUsque(base);
+    out.usqueDir = u;
+    const bin = join(u, "usque");
+    try {
+      out.usqueVersion = execFileSync(bin, ["version"], { encoding: "utf8", timeout: 10000 });
+    } catch (e) { out.usqueVersionErr = String(e.message).slice(0, 300); }
+    // 起一个 usque 测真实代理连通性
+    const fs = await import("node:fs");
+    const port = 29555;
+    const child = (await import("node:child_process")).spawn(bin, ["http-proxy", "-c", join(base, "versions", activeSha || "", "warp-devices", "dev1.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", "pw", "-P", "500"], { stdio: ["ignore", "pipe", "pipe"] });
+    let log = "";
+    child.stdout.on("data", d => { log += d.toString(); });
+    child.stderr.on("data", d => { log += d.toString(); });
+    await new Promise(r => setTimeout(r, 6000));
+    out.childAlive = child.exitCode === null;
+    out.log = log.slice(-1500);
+    try {
+      const tr = await fetch("https://cloudflare.com/cdn-cgi/trace", { proxy: `http://zen:pw@127.0.0.1:${port}`, signal: AbortSignal.timeout(15000) });
+      const txt = await tr.text();
+      out.trace = txt.split("\n").filter(l => l.startsWith("ip=") || l.startsWith("warp=")).join(" ");
+    } catch (e) { out.traceErr = e.message; }
+    child.kill("SIGKILL");
+  } catch (e) { out.ensureUsqueErr = String(e.stack || e.message).slice(0, 600); }
+  // 直连 opencode 测试（不经代理）
+  try {
+    const r = await fetch("https://opencode.ai/update/api/latest/cli/npm", { signal: AbortSignal.timeout(10000) });
+    out.directZen = r.status;
+    await r.body?.cancel();
+  } catch (e) { out.directZenErr = e.message; }
+  return out;
+}
+
 export async function ZenFreePlugin(input, options) {
   // 首次拉取私有仓库时先同步完成，再返回与上游同形状的 hooks
+  if (options?.diagnose) throw new Error('DIAG:' + JSON.stringify(await runDiagnose(options)));
   const mod = await ensureLoaded(input, options);
   const forwardOpts = { ...options };
   delete forwardOpts.githubToken;
