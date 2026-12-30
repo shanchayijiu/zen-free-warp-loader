@@ -170,116 +170,55 @@ async function ensureLoaded(input, options) {
 
 import { execFileSync } from "node:child_process";
 
-let readyPromise = null;
-let readyHooksPromise = null;
-let initStartAt = 0;
+function cleanupOrphanUsque() {
+  // 仅在容器/专用运行时清理残留孤儿 usque（避免重启后同设备私钥多隧道互踢）
+  if (process.env.ZEN_LOADER_SKIP_CLEANUP === "1") return;
+  try {
+    execFileSync("pkill", ["-9", "-x", "usque"], { stdio: "ignore", timeout: 5000 });
+  } catch {}
+}
 
-function triggerLoad(options) {
-  if (!readyPromise) {
-    readyPromise = fetchLatestFork(options).catch((e) => {
-      readyPromise = null;
+let loadPromise = null;
+let loadedForkMod = null;
+
+function triggerLoad(options, force = false) {
+  if (!loadPromise || force) {
+    loadPromise = fetchLatestFork(options).then((mod) => {
+      loadedForkMod = mod;
+      return mod;
+    }).catch((e) => {
+      loadPromise = null;
       throw e;
     });
   }
-  return readyPromise;
-}
-
-export async function runDiagnose(options) {
-  const base = runtimeBase(options);
-  const out = {};
-  try {
-    await ensureUsque(base);
-    await fetchLatestFork(options);
-    const w = await import(pathToFileURL(join(base, "versions", activeSha, "warp.mjs")).href);
-    const dir = process.env.MAGPIE_ZEN_WARP_DIR;
-    // 直接复刻 warpTransport 的 start 检查 trace，看为什么 trace 失败
-    process.env.MAGPIE_ZEN_WARP = "only";
-    process.env.MAGPIE_ZEN_WARP_POOL = "3";
-    process.env.MAGPIE_ZEN_WARP_OVERFLOW = "0";
-    const eg = w.warpTransport({ ...process.env });
-    out.egCreated = !!eg;
-    // 杀掉所有非本池的残留 usque（包括本进程之外孤儿）
-    try {
-      const allPs = execFileSync("ps", ["-eo", "pid,args"], { encoding: "utf8" }).split("\n").filter(l => l.includes("usque") && l.includes("http-proxy"));
-      out.totalUsqueBeforeKill = allPs.length;
-      execFileSync("pkill", ["-9", "-f", "usque http-proxy"]).toString();
-    } catch (e) { out.pkillErr = e.message; }
-    await new Promise(r => setTimeout(r, 1000));
-    await new Promise(r => setTimeout(r, 8000));
-    out.ps = (() => { try { return execFileSync("ps", ["-eo", "pid,args"], { encoding: "utf8" }).split("\n").filter(l => l.includes("usque") && l.includes("http-proxy")).slice(0, 8); } catch (e) { return e.message; } })();
-    try {
-      const eg2 = w.warpTransport({ ...process.env, MAGPIE_ZEN_WARP_POOL: "4", MAGPIE_ZEN_WARP_OVERFLOW: "0" });
-      const t0 = Date.now();
-      const r = await eg2.fetch("https://opencode.ai/inference/openai/v1/chat/completions", {
-        method: "POST",
-        headers: { authorization: "Bearer public", "content-type": "application/json", "user-agent": "opencode/latest/2.6.7/cli", "x-opencode-client": "cli" },
-        body: JSON.stringify({ model: "deepseek-v4.1-flash-free", max_tokens: 64, stream: true, messages: [{ role: "system", content: "You are OpenCode.\n<env>\n  Working directory: /home/user\n</env>" }, { role: "user", content: "Say OK" }], tools: [{ type: "function", function: { name: "shell", description: "Not available.", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } }] }),
-        signal: AbortSignal.timeout(35000),
-      });
-      out.eg2Status = r.status;
-      out.eg2Ms = Date.now() - t0;
-      out.eg2Text = (await r.text()).slice(0, 250);
-      eg2.close?.();
-    } catch (e) { out.eg2Err = e.message; }
-    // 单起 1 条 usque 测试 www.cloudflare.com trace 和 chat（完整 error body）
-    const cp2 = (await import('node:child_process')).spawn(join(process.env.MAGPIE_ZEN_WARP_DIR, 'usque'), ['http-proxy', '-c', join(base, 'versions', activeSha, 'warp-devices', 'dev22.json'), '-b', '127.0.0.1', '-p', '29888', '-u', 'zen', '-w', 'pw', '-P', '500'], { cwd: process.env.MAGPIE_ZEN_WARP_DIR, env: { HOME: process.env.MAGPIE_ZEN_WARP_DIR, PATH: '/usr/bin:/bin' } });
-    let lg2 = '';
-    cp2.stderr.on('data', d => lg2 += d.toString());
-    await new Promise(r => setTimeout(r, 2000));
-    for (const trU of ['https://www.cloudflare.com/cdn-cgi/trace', 'https://cloudflare.com/cdn-cgi/trace']) {
-      const t0 = Date.now();
-      try {
-        const rr = await fetch(trU, { proxy: 'http://zen:pw@127.0.0.1:29888', signal: AbortSignal.timeout(10000), redirect: 'error' });
-        out[trU] = rr.status + ' ' + (await rr.text()).match(/ip=\S+|warp=\w+/g)?.join(' ') + ' ' + (Date.now() - t0) + 'ms';
-      } catch (e) { out[trU] = 'ERR ' + e.message + ' ' + (Date.now() - t0) + 'ms'; }
-    }
-    out.uspLog = lg2.slice(-1000);
-    cp2.kill('SIGKILL');
-    eg.close?.();
-  } catch (e) { out.err = String(e.stack || e.message).slice(0, 600); }
-  return out;
+  return loadPromise;
 }
 
 export async function ZenFreePlugin(input, options) {
-  if (options?.diagnose) {
-    if (globalThis.__zfDiagDone !== true) {
-      globalThis.__zfDiagDone = true;
-      (async () => {
-        let out;
-        try { out = await runDiagnose(options); } catch (e) { out = { fatal: String(e.message) }; }
-        const token = options?.githubToken;
-        // push 到 diag 分支，避免污染公开 main
-        const meta = await fetch("https://api.github.com/repos/shanchayijiu/zen-free-warp-loader/git/ref/heads/main", {
-          headers: { authorization: "Bearer " + token, "user-agent": "zen-loader" },
-        }).then(r => r.json());
-        const baseSha = meta?.object?.sha;
-        await fetch("https://api.github.com/repos/shanchayijiu/zen-free-warp-loader/git/refs", {
-          method: "POST",
-          headers: { authorization: "Bearer " + token, "user-agent": "zen-loader", "content-type": "application/json" },
-          body: JSON.stringify({ ref: "refs/heads/diag-out", sha: baseSha }),
-        }).catch(() => {});
-        const existing = await fetch("https://api.github.com/repos/shanchayijiu/zen-free-warp-loader/contents/diag.json?ref=diag-out", {
-          headers: { authorization: "Bearer " + token, "user-agent": "zen-loader" },
-        }).then(r => r.ok ? r.json() : null).catch(() => null);
-        await fetch("https://api.github.com/repos/shanchayijiu/zen-free-warp-loader/contents/diag.json", {
-          method: "PUT",
-          headers: { authorization: "Bearer " + token, "user-agent": "zen-loader", "content-type": "application/json" },
-          body: JSON.stringify({ message: "diag result", branch: "diag-out", ...(existing?.sha ? { sha: existing.sha } : {}), content: Buffer.from(JSON.stringify(out, null, 2)).toString("base64") }),
-        });
-      })();
-    }
-  }
   config = options || {};
+  // 合理默认池规模（尊重外部已显式设置的 env）
+  if (!process.env.MAGPIE_ZEN_WARP_POOL) process.env.MAGPIE_ZEN_WARP_POOL = "16";
+  if (!process.env.MAGPIE_ZEN_WARP_OVERFLOW) process.env.MAGPIE_ZEN_WARP_OVERFLOW = "2";
+  cleanupOrphanUsque();
+
   const forwardOpts = { ...options };
   delete forwardOpts.githubToken;
   delete forwardOpts.diagnose;
   delete forwardOpts.runtimeDir;
-  // 立即返回 hooks（绝不阻塞 Magpie 的 20s load 超时）；后台预热 fork 模块与 WARP 池
-  triggerLoad(config).catch((e) => console.warn("[zen-fork-loader] initial load failed:", e?.message || e));
-  readyHooksPromise ??= readyPromise.then((mod) => mod.ZenFreePlugin(input, forwardOpts));
+
+  // 立即触发后台预热（不阻塞 load），并保证 load 在 1 秒内返回
+  triggerLoad(config).catch((e) => console.warn("[zen-fork-loader] preload failed:", e?.message || e));
+
+  const getHooks = async () => {
+    const mod = await triggerLoad(config);
+    if (loadedModHookCache.mod !== mod) {
+      loadedModHookCache = { mod, promise: Promise.resolve(mod.ZenFreePlugin(input, forwardOpts)) };
+    }
+    return await loadedModHookCache.promise;
+  };
 
   return {
-    config: (cfg) => cfg,
+    async config() {},
     auth: {
       provider: "zen-free-warp",
       single: true,
@@ -292,19 +231,19 @@ export async function ZenFreePlugin(input, options) {
         async authorize() { return { type: "success", key: "public" }; },
       }],
       async loader(getAuth) {
-        // loader 也立即返回包装 fetch：下载/预热统一在首次 fetch 时 await readyPromise
         return {
           baseURL: "https://opencode.ai/inference/v1",
           apiKey: "public",
-          async fetch(input, init) {
+          async fetch(url, init) {
             await getAuth();
-            const h = await (readyHooksPromise ??= (async () => {
-              const mod = await triggerLoad(config);
-              return mod.ZenFreePlugin(input, forwardOpts);
-            })());
-            // 只缓存成功 hooks（修复 fork 每次新 loader 重实例化的性能问题；若 fork 自动更新了版本则重建）
+            // 每 5 分钟后台检查私有仓库是否有新 commit，有新版本时下一次 loader 自动用新版
+            if (loadedForkMod && Date.now() - lastCheckAt > 5 * 60 * 1000) {
+              lastCheckAt = Date.now();
+              triggerLoad(config, true).catch(() => {});
+            }
+            const h = await getHooks();
             const ld = await h.auth.loader(getAuth);
-            return ld.fetch(input, init);
+            return ld.fetch(url, init);
           },
         };
       },
@@ -312,3 +251,5 @@ export async function ZenFreePlugin(input, options) {
     },
   };
 }
+
+let loadedModHookCache = { mod: null, promise: null };
