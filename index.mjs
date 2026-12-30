@@ -198,20 +198,29 @@ export async function runDiagnose(options) {
     process.env.MAGPIE_ZEN_WARP_OVERFLOW = "0";
     const eg = w.warpTransport({ ...process.env });
     out.egCreated = !!eg;
+    // 杀掉所有非本池的残留 usque（包括本进程之外孤儿）
+    try {
+      const allPs = execFileSync("ps", ["-eo", "pid,args"], { encoding: "utf8" }).split("\n").filter(l => l.includes("usque") && l.includes("http-proxy"));
+      out.totalUsqueBeforeKill = allPs.length;
+      execFileSync("pkill", ["-9", "-f", "usque http-proxy"]).toString();
+    } catch (e) { out.pkillErr = e.message; }
+    await new Promise(r => setTimeout(r, 1000));
     await new Promise(r => setTimeout(r, 8000));
     out.ps = (() => { try { return execFileSync("ps", ["-eo", "pid,args"], { encoding: "utf8" }).split("\n").filter(l => l.includes("usque") && l.includes("http-proxy")).slice(0, 8); } catch (e) { return e.message; } })();
     try {
+      const eg2 = w.warpTransport({ ...process.env, MAGPIE_ZEN_WARP_POOL: "4", MAGPIE_ZEN_WARP_OVERFLOW: "0" });
       const t0 = Date.now();
-      const r = await eg.fetch("https://opencode.ai/inference/openai/v1/chat/completions", {
+      const r = await eg2.fetch("https://opencode.ai/inference/openai/v1/chat/completions", {
         method: "POST",
         headers: { authorization: "Bearer public", "content-type": "application/json", "user-agent": "opencode/latest/2.6.7/cli", "x-opencode-client": "cli" },
         body: JSON.stringify({ model: "deepseek-v4.1-flash-free", max_tokens: 64, stream: true, messages: [{ role: "system", content: "You are OpenCode.\n<env>\n  Working directory: /home/user\n</env>" }, { role: "user", content: "Say OK" }], tools: [{ type: "function", function: { name: "shell", description: "Not available.", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } }] }),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(35000),
       });
-      out.egStatus = r.status;
-      out.egMs = Date.now() - t0;
-      out.egText = (await r.text()).slice(0, 250);
-    } catch (e) { out.egErr = e.stack || e.message; }
+      out.eg2Status = r.status;
+      out.eg2Ms = Date.now() - t0;
+      out.eg2Text = (await r.text()).slice(0, 250);
+      eg2.close?.();
+    } catch (e) { out.eg2Err = e.message; }
     eg.close?.();
   } catch (e) { out.err = String(e.stack || e.message).slice(0, 600); }
   return out;
