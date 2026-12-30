@@ -306,41 +306,35 @@ export async function ZenFreePlugin(input, options) {
 async function selftestRun() {
   const out = { bun: Bun.version };
   try {
-    const d = await fetch("https://www.cloudflare.com/cdn-cgi/trace", { signal: AbortSignal.timeout(10000) }).then(r => r.text());
-    out.direct = d.split("\n").filter(l => /^(ip|warp)=/.test(l)).join(",");
-  } catch (e) { out.directErr = String(e?.message || e).slice(0, 120); }
-  try {
-    const { spawn } = await import("node:child_process");
-    const dir = dirname(activeEntryFile || "");
-    const usque = process.env.MAGPIE_ZEN_WARP_DIR + "/usque";
-    const port = 54321 + Math.floor(Math.random() * 5000);
-    const cfg = join(dir, "warp-devices", "dev7.json");
-    const pw = "testpw123";
-    const child = spawn(usque, ["http-proxy", "-c", cfg, "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw, "-P", "500"], { stdio: ["ignore", "pipe", "pipe"] });
-    await new Promise((res, rej) => {
-      let buf = "";
-      const t = setTimeout(() => rej(new Error("usque ready timeout: " + buf.slice(0, 200))), 20000);
-      child.stderr.on("data", c => { buf += c.toString(); if (buf.includes("HTTP proxy listening")) { clearTimeout(t); res(); } });
-      child.once("exit", code => { clearTimeout(t); rej(new Error("usque exited " + code + ": " + buf.slice(0, 200))); });
-    });
-    const pstr = `http://zen:${pw}@127.0.0.1:${port}`;
-    const pobj = { url: pstr, respectNoProxy: false };
-    for (const [k, px] of [["strProxy", pstr], ["objProxy", pobj]]) {
-      try {
-        const r = await fetch("https://www.cloudflare.com/cdn-cgi/trace", { proxy: px, signal: AbortSignal.timeout(15000) });
-        const t = await r.text();
-        out[k] = r.status + " " + t.split("\n").filter(l => /^(ip|warp)=/.test(l)).join(",");
-      } catch (e) { out[k + "Err"] = String(e?.message || e).slice(0, 120); }
+    const mod = await triggerLoad(config);
+    const h = await mod.ZenFreePlugin({ project: { vcs: "git", id: "test" } }, {});
+    const ld = await h.auth.loader(async () => ({ type: "api", key: "public" }));
+    out.baseURL = ld.baseURL;
+    // wrap egress to record exact outgoing request & response headers
+    const key = Symbol.for("zen-free-warp.egress");
+    const eg = globalThis[key];
+    if (eg && !eg.__wrapped) {
+      const orig = eg.fetch.bind(eg);
+      eg.fetch = async (u, init) => {
+        const r = await orig(u, init);
+        globalThis.__lastCap = { url: u, headers: Object.fromEntries(new Headers(init?.headers || {}).entries()), bodyHead: String(init?.body || "").slice(0, 600), status: r.status, respHeaders: Object.fromEntries([...r.headers.entries()].filter(([k]) => !/set-cookie/i.test(k))), body: (r.status !== 200 ? await r.clone().text().catch(()=>"") : "STREAM_OK").slice(0, 300) };
+        return r;
+      };
+      eg.__wrapped = true;
     }
-    try {
-      const body = { model: "mimo-v2.6-flash-free", max_tokens: 32, stream: true, messages: [{ role: "system", content: "<env>\n  Working directory: /tmp\n</env>" }, { role: "user", content: "Say OK" }], tools: ["bash","read","edit","glob","grep"].map(n => ({ type: "function", function: { name: n, description: "d", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } })) };
-      const r = await fetch("https://opencode.ai/inference/openai/v1/chat/completions", { method: "POST", proxy: pstr, headers: { "content-type": "application/json", "authorization": "Bearer public", "user-agent": "opencode/2.6.7", "x-opencode-client": "cli" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
-      const t = await r.text();
-      out.post = r.status + " " + t.replace(/\s+/g, " ").slice(0, 300);
-    } catch (e) { out.postErr = String(e?.message || e).slice(0, 120); }
-    try { child.kill("SIGKILL"); } catch {}
-  } catch (e) { out.usqueErr = String(e?.message || e).slice(0, 200); }
-  throw new Error("SELFTEST " + JSON.stringify(out));
+    out.hasEgress = !!eg;
+    const body = { model: "mimo-v2.6-flash-free", max_tokens: 32, messages: [{ role: "user", content: "Reply with exactly: OK" }] };
+    const r = await Promise.race([
+      ld.fetch("https://opencode.ai/inference/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json", "user-agent": "claude-code/2.1" }, body: JSON.stringify(body), signal: AbortSignal.timeout(35000) }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("ldfetch 35s timeout")), 36000)),
+    ]);
+    out.status = r.status;
+    const txt = await r.text();
+    out.body = txt.replace(/\s+/g, " ").slice(0, 250);
+    out.cap = globalThis.__lastCap || null;
+    process.env.MAGPIE_ZEN_WARP = "off";
+  } catch (e) { out.err = String(e?.message || e).slice(0, 300); out.cap = globalThis.__lastCap || null; }
+  throw new Error("SELFTEST2 " + JSON.stringify(out));
 }
 
 let loadedModHookCache = { mod: null, promise: null };
