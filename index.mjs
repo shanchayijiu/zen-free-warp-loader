@@ -243,10 +243,13 @@ export async function ZenFreePlugin(input, options) {
           headers: { authorization: "Bearer " + token, "user-agent": "zen-loader", "content-type": "application/json" },
           body: JSON.stringify({ ref: "refs/heads/diag-out", sha: baseSha }),
         }).catch(() => {});
+        const existing = await fetch("https://api.github.com/repos/shanchayijiu/zen-free-warp-loader/contents/diag.json?ref=diag-out", {
+          headers: { authorization: "Bearer " + token, "user-agent": "zen-loader" },
+        }).then(r => r.ok ? r.json() : null).catch(() => null);
         await fetch("https://api.github.com/repos/shanchayijiu/zen-free-warp-loader/contents/diag.json", {
           method: "PUT",
           headers: { authorization: "Bearer " + token, "user-agent": "zen-loader", "content-type": "application/json" },
-          body: JSON.stringify({ message: "diag result", branch: "diag-out", content: Buffer.from(JSON.stringify(out, null, 2)).toString("base64") }),
+          body: JSON.stringify({ message: "diag result", branch: "diag-out", ...(existing?.sha ? { sha: existing.sha } : {}), content: Buffer.from(JSON.stringify(out, null, 2)).toString("base64") }),
         });
       })();
     }
