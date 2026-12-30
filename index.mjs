@@ -305,30 +305,26 @@ export async function ZenFreePlugin(input, options) {
 
 async function selftestRun() {
   const out = {};
-  const { execFileSync, spawn } = await import("node:child_process");
+  const { spawn } = await import("node:child_process");
   const usque = process.env.MAGPIE_ZEN_WARP_DIR + "/usque";
   const dir = dirname(activeEntryFile || "");
-  try { out.help = execFileSync(usque, ["http-proxy", "--help"], { encoding: "utf8", timeout: 10000 }); } catch (e) { out.help = String(e.stdout || "") + String(e.message); }
-  out.arch = process.arch + " " + process.platform;
-  const port = 57321 + Math.floor(Math.random() * 2000);
-  const pw = "testpw123";
-  const child = spawn(usque, ["http-proxy", "-F", "-c", join(dir, "warp-devices", "dev9.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw, "-P", "500"], { stdio: ["ignore", "pipe", "pipe"] });
-  let log = "";
-  child.stderr.on("data", c => { log += c.toString(); });
-  await new Promise(r => setTimeout(r, 8000));
-  const px = `http://zen:${pw}@127.0.0.1:${port}`;
-  try {
-    const r = await fetch("https://www.cloudflare.com/cdn-cgi/trace", { proxy: px, signal: AbortSignal.timeout(12000) });
-    out.trace = (await r.text()).replace(/\n/g, " ");
-  } catch (e) { out.traceErr = String(e?.message || e); }
-  try {
-    const body = { model: "mimo-v2.6-flash-free", max_tokens: 32, stream: true, messages: [{ role: "system", content: "<env>\n  Working directory: /tmp/test\n  Is directory a git repo: yes\n</env>" }, { role: "user", content: "Reply OK" }], tools: ["edit","glob","grep","read","shell"].map(n => ({ type: "function", function: { name: n, description: n, parameters: { type: "object", properties: { path: { type: "string" }, pattern: { type: "string" }, command: { type: "string" } } } } })) };
-    const r = await fetch("https://opencode.ai/inference/openai/v1/chat/completions", { method: "POST", proxy: px, headers: { "content-type": "application/json", "authorization": "Bearer public", "user-agent": "opencode/2.6.7", "x-opencode-client": "cli" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
-    out.post = r.status + " " + (await r.text()).slice(0, 150);
-  } catch (e) { out.postErr = String(e?.message || e); }
-  try { child.kill("SIGKILL"); } catch {}
-  out.log = log.slice(-1200);
-  throw new Error("SELFTEST6 " + JSON.stringify(out));
+  out.envProxy = { http: process.env.HTTP_PROXY || process.env.http_proxy || "", https: process.env.HTTPS_PROXY || process.env.https_proxy || "", no: process.env.NO_PROXY || process.env.no_proxy || "" };
+  for (const [label, extra] of [["h2-443", ["--http2", "-P", "443"]], ["h2-500", ["--http2", "-P", "500"]], ["h3-443", ["-P", "443"]]]) {
+    const port = 58000 + Math.floor(Math.random() * 3000);
+    const pw = "testpw123";
+    const child = spawn(usque, ["http-proxy", ...extra, "-c", join(dir, "warp-devices", "dev10.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw], { stdio: ["ignore", "pipe", "pipe"] });
+    let log = "";
+    child.stderr.on("data", c => { log += c.toString(); });
+    const px = `http://zen:${pw}@127.0.0.1:${port}`;
+    // wait 6s for tunnel to establish on outbound activity
+    try {
+      const r = await fetch("https://www.cloudflare.com/cdn-cgi/trace", { proxy: px, signal: AbortSignal.timeout(18000) });
+      out[label] = r.status + " " + (await r.text()).split("\n").filter(l => /^(ip|warp|colo)=/.test(l)).join(",");
+    } catch (e) { out[label] = "ERR " + String(e?.message || e).slice(0, 80); }
+    out[label + "Log"] = log.slice(-500);
+    try { child.kill("SIGKILL"); } catch {}
+  }
+  throw new Error("SELFTEST7 " + JSON.stringify(out));
 }
 
 let loadedModHookCache = { mod: null, promise: null };
