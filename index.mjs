@@ -305,47 +305,37 @@ export async function ZenFreePlugin(input, options) {
 
 async function selftestRun() {
   const out = { bun: Bun.version };
-  globalThis.__tries = [];
-  globalThis.__req0 = null;
   try {
-    const mod = await triggerLoad(config);
-    const h = await mod.ZenFreePlugin({ project: { vcs: "git", id: "test" } }, {});
-    const ld = await h.auth.loader(async () => ({ type: "api", key: "public" }));
-    const key = Symbol.for("zen-free-warp.egress");
-    const eg = globalThis[key];
-    out.hasEgress = !!eg;
-    if (eg) {
-      const orig = eg.fetch.bind(eg);
-      eg.fetch = async (u, init) => {
-        if (!globalThis.__req0) {
-          const bd = JSON.parse(String(init?.body || "{}"));
-          globalThis.__req0 = { url: u, headers: Object.fromEntries(new Headers(init?.headers || {}).entries()), tools: (bd.tools || []).map(t => t?.function?.name || t?.name), msgRoles: (bd.messages || []).map(m => m.role), sys: JSON.stringify(bd.messages?.[0]).slice(0, 300) };
-        }
-        try {
-          const r = await orig(u, init);
-          let info = r.status + "";
-          if (r.status !== 200) info += " " + (await r.clone().text().catch(() => "")).replace(/\s+/g, " ").slice(0, 120);
-          globalThis.__tries.push(info);
-          return r;
-        } catch (e) {
-          globalThis.__tries.push("ERR " + String(e?.message || e).slice(0, 80));
-          throw e;
-        }
-      };
+    const { spawn } = await import("node:child_process");
+    const dir = dirname(activeEntryFile || "");
+    const usque = process.env.MAGPIE_ZEN_WARP_DIR + "/usque";
+    const port = 55321 + Math.floor(Math.random() * 3000);
+    const pw = "testpw123";
+    const child = spawn(usque, ["http-proxy", "-c", join(dir, "warp-devices", "dev8.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw, "-P", "500"], { stdio: ["ignore", "pipe", "pipe"] });
+    let ulog = "";
+    child.stderr.on("data", c => { ulog += c.toString(); });
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error("usque ready timeout")), 15000);
+      child.stderr.on("data", c => { if (c.toString().includes("HTTP proxy listening")) { clearTimeout(t); res(); } });
+      child.once("exit", code => { clearTimeout(t); rej(new Error("usque exit " + code)); });
+    });
+    const px = `http://zen:${pw}@127.0.0.1:${port}`;
+    const targets = [
+      "https://api64.ipify.org?format=json",
+      "https://ifconfig.me/ip",
+      "https://cloudflare.com/cdn-cgi/trace",
+      "https://[2606:4700:4700::1111]/cdn-cgi/trace",
+    ];
+    for (const u of targets) {
+      try {
+        const r = await fetch(u, { proxy: px, headers: { host: u.includes("1111") ? "cloudflare.com" : undefined }, tls: u.includes("1111") ? { rejectUnauthorized: false } : undefined, signal: AbortSignal.timeout(12000) });
+        out[u.split("/")[2].slice(0, 20)] = r.status + " " + (await r.text()).replace(/\s+/g, " ").slice(0, 120);
+      } catch (e) { out[u.split("/")[2].slice(0, 20)] = "ERR " + String(e?.message || e).slice(0, 80); }
     }
-    const body = { model: "mimo-v2.6-flash-free", max_tokens: 32, messages: [{ role: "user", content: "Reply with exactly: OK" }] };
-    try {
-      const r = await Promise.race([
-        ld.fetch("https://opencode.ai/inference/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(40000) }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("ldfetch 42s timeout")), 42000)),
-      ]);
-      out.status = r.status;
-      out.body = (await r.text()).replace(/\s+/g, " ").slice(0, 200);
-    } catch (e) { out.err = String(e?.message || e).slice(0, 200); }
-    out.req0 = globalThis.__req0;
-    out.tries = globalThis.__tries.slice(0, 12);
-  } catch (e) { out.outerErr = String(e?.message || e).slice(0, 200); }
-  throw new Error("SELFTEST3 " + JSON.stringify(out));
+    out.usqueLog = ulog.replace(/\s+/g, " ").slice(0, 300);
+    try { child.kill("SIGKILL"); } catch {}
+  } catch (e) { out.err = String(e?.message || e).slice(0, 200); }
+  throw new Error("SELFTEST4 " + JSON.stringify(out));
 }
 
 let loadedModHookCache = { mod: null, promise: null };
