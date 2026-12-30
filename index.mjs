@@ -184,7 +184,8 @@ export async function runDiagnose(options) {
     // 起一个 usque 测真实代理连通性
     const fs = await import("node:fs");
     const port = 29555;
-    const child = (await import("node:child_process")).spawn(bin, ["http-proxy", "-c", join(base, "versions", activeSha || "", "warp-devices", "dev1.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", "pw", "-P", "500"], { stdio: ["ignore", "pipe", "pipe"] });
+    await ensureLoaded({}, options);
+    const child = (await import("node:child_process")).spawn(bin, ["http-proxy", "-c", join(base, "versions", activeSha, "warp-devices", "dev1.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", "pw", "-P", "500"], { stdio: ["ignore", "pipe", "pipe"] });
     let log = "";
     child.stdout.on("data", d => { log += d.toString(); });
     child.stderr.on("data", d => { log += d.toString(); });
