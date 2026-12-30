@@ -208,10 +208,13 @@ export async function runDiagnose(options) {
   try {
     const t0 = Date.now();
     const mod = await fetchLatestFork(options);
+    out.usqueProcsBefore = (() => { try { return execFileSync("ps", ["-eo", "args"], { encoding: "utf8" }).split("\n").filter(l => l.includes("usque") && l.includes("http-proxy")).length; } catch (e) { return e.message; } })();
+    process.env.MAGPIE_ZEN_WARP_POOL = "4"; process.env.MAGPIE_ZEN_WARP_OVERFLOW = "1";
     const srv = await mod.ZenFreePlugin({}, { checkUpstream: false });
     const ld = await srv.auth.loader(async () => ({ type: 'api', key: 'public' }));
     try {
-      const rr = await ld.fetch('https://opencode.ai/inference/v1/chat/completions', {
+      out.loaderBase = ld.baseURL;
+      const rr = await ld.fetch((ld.baseURL || 'https://opencode.ai/inference/v1') + '/chat/completions', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ model: 'deepseek-v4.1-flash-free', max_tokens: 64, stream: true, messages: [{ role: 'user', content: 'Say OK' }] }),
         signal: AbortSignal.timeout(25000),
