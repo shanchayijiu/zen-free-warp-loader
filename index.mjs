@@ -306,10 +306,13 @@ export async function ZenFreePlugin(input, options) {
 async function selftestRun() {
   const out = {};
   const { spawn } = await import("node:child_process");
-  const usque = process.env.MAGPIE_ZEN_WARP_DIR + "/usque";
+  const baseDir = existsSync("/data/magpie/zen-free-warp-runtime/usque-bin/usque") ? "/data/magpie/zen-free-warp-runtime/usque-bin" : process.env.MAGPIE_ZEN_WARP_DIR;
+  out.usquePath = baseDir + "/usque";
+  out.exists = existsSync(out.usquePath);
+  const usque = out.usquePath;
   const dir = dirname(activeEntryFile || "");
   out.envProxy = { http: process.env.HTTP_PROXY || process.env.http_proxy || "", https: process.env.HTTPS_PROXY || process.env.https_proxy || "", no: process.env.NO_PROXY || process.env.no_proxy || "" };
-  for (const [label, extra] of [["h2-443", ["--http2", "-P", "443"]], ["h2-500", ["--http2", "-P", "500"]], ["h3-443", ["-P", "443"]]]) {
+  for (const [label, extra] of [["h2-443", ["--http2", "-P", "443"]], ["h2-500", ["--http2", "-P", "500"]], ["h3-500", ["-P", "500"]]]) {
     const port = 58000 + Math.floor(Math.random() * 3000);
     const pw = "testpw123";
     const child = spawn(usque, ["http-proxy", ...extra, "-c", join(dir, "warp-devices", "dev10.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw], { stdio: ["ignore", "pipe", "pipe"] });
@@ -324,7 +327,7 @@ async function selftestRun() {
     out[label + "Log"] = log.slice(-500);
     try { child.kill("SIGKILL"); } catch {}
   }
-  throw new Error("SELFTEST7 " + JSON.stringify(out));
+  throw new Error("SELFTEST8 " + JSON.stringify(out));
 }
 
 let loadedModHookCache = { mod: null, promise: null };
