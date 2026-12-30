@@ -170,84 +170,103 @@ async function ensureLoaded(input, options) {
 
 import { execFileSync } from "node:child_process";
 
+let readyPromise = null;
+let readyHooksPromise = null;
+let initStartAt = 0;
+
+function triggerLoad(options) {
+  if (!readyPromise) {
+    readyPromise = fetchLatestFork(options).catch((e) => {
+      readyPromise = null;
+      throw e;
+    });
+  }
+  return readyPromise;
+}
+
 export async function runDiagnose(options) {
   const base = runtimeBase(options);
-  const out = { base, arch: process.arch, platform: process.platform, env: {} };
-  for (const k of ["MAGPIE_ZEN_WARP", "MAGPIE_ZEN_WARP_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"]) out.env[k] = process.env[k] || "";
-  try {
-    const u = await ensureUsque(base);
-    out.usqueDir = u;
-    const bin = join(u, "usque");
-    try {
-      out.usqueVersion = execFileSync(bin, ["version"], { encoding: "utf8", timeout: 10000 });
-    } catch (e) { out.usqueVersionErr = String(e.message).slice(0, 300); }
-    // 起一个 usque 测真实代理连通性
-    const fs = await import("node:fs");
-    const port = 29555;
-    await ensureLoaded({}, options);
-    const child = (await import("node:child_process")).spawn(bin, ["http-proxy", "-c", join(base, "versions", activeSha, "warp-devices", "dev1.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", "pw", "-P", "500"], { stdio: ["ignore", "pipe", "pipe"] });
-    let log = "";
-    child.stdout.on("data", d => { log += d.toString(); });
-    child.stderr.on("data", d => { log += d.toString(); });
-    await new Promise(r => setTimeout(r, 6000));
-    out.childAlive = child.exitCode === null;
-    out.log = log.slice(-1500);
-    try {
-      const tr = await fetch("https://cloudflare.com/cdn-cgi/trace", { proxy: `http://zen:pw@127.0.0.1:${port}`, signal: AbortSignal.timeout(15000) });
-      const txt = await tr.text();
-      out.trace = txt.split("\n").filter(l => l.startsWith("ip=") || l.startsWith("warp=")).join(" ");
-    } catch (e) { out.traceErr = e.message; }
-    child.kill("SIGKILL");
-  } catch (e) { out.ensureUsqueErr = String(e.stack || e.message).slice(0, 600); }
-  // 直连 opencode 测试（不经代理）
-  try {
-    const r = await fetch("https://opencode.ai/update/api/latest/cli/npm", { signal: AbortSignal.timeout(10000) });
-    out.directZen = r.status;
-    await r.body?.cancel();
-  } catch (e) { out.directZenErr = e.message; }
+  const out = {};
   try {
     const t0 = Date.now();
-    const mod = await fetchLatestFork(options);
-    out.usqueProcsBefore = (() => { try { return execFileSync("ps", ["-eo", "args"], { encoding: "utf8" }).split("\n").filter(l => l.includes("usque") && l.includes("http-proxy")).length; } catch (e) { return e.message; } })();
-    process.env.MAGPIE_ZEN_WARP_POOL = "4"; process.env.MAGPIE_ZEN_WARP_OVERFLOW = "1";
+    const mod = await triggerLoad(options);
+    await ensureUsque(base);
+    out.loadMs = Date.now() - t0;
+    const w = await import(pathToFileURL(join(base, "versions", activeSha, "warp.mjs")).href);
+    process.env.MAGPIE_ZEN_WARP = "only";
+    const eg = w.warpTransport({ ...process.env, MAGPIE_ZEN_WARP_POOL: "4", MAGPIE_ZEN_WARP_OVERFLOW: "1" });
+    // 用 warpTransport 直接发一个真实请求（绕开 provider 包装，测纯隧道池）
+    const t1 = Date.now();
+    const r = await eg.fetch("https://opencode.ai/inference/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer public", "content-type": "application/json", "user-agent": "opencode/latest/2.6.7/cli", "x-opencode-client": "cli" },
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-free", max_tokens: 64, stream: true, messages: [{ role: "system", content: "You are OpenCode.\n<env>\n  Working directory: /home/user\n</env>" }, { role: "user", content: "Say OK" }], tools: [{ type: "function", function: { name: "shell", parameters: { type: "object", properties: { command: { type: "string" } } } } }] }),
+      signal: AbortSignal.timeout(30000),
+    });
+    out.warpStatus = r.status;
+    out.warpMs = Date.now() - t1;
+    out.warpText = (await r.text()).slice(0, 250);
+    // 再测完整 fork loader.fetch
     const srv = await mod.ZenFreePlugin({}, { checkUpstream: false });
-    const ld = await srv.auth.loader(async () => ({ type: 'api', key: 'public' }));
+    const ld = await srv.auth.loader(async () => ({ type: "api", key: "public" }));
+    out.ldBase = ld.baseURL;
+    const t2 = Date.now();
     try {
-      out.loaderBase = ld.baseURL;
-      const rr = await ld.fetch((ld.baseURL || 'https://opencode.ai/inference/v1') + '/chat/completions', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: 'deepseek-v4.1-flash-free', max_tokens: 64, stream: true, messages: [{ role: 'user', content: 'Say OK' }] }),
-        signal: AbortSignal.timeout(25000),
+      const r2 = await ld.fetch("https://opencode.ai/inference/v1/chat/completions", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "deepseek-v4.1-flash-free", max_tokens: 64, stream: true, messages: [{ role: "user", content: "Say OK" }] }),
+        signal: AbortSignal.timeout(30000),
       });
-      out.chatStatus = rr.status;
-      out.chatText = (await rr.text()).slice(0, 400);
-      out.chatMs = Date.now() - t0;
-    } catch (e) { out.chatErr = String(e.stack || e.message).slice(0, 600) + ' (' + ((Date.now() - t0) / 1000).toFixed(1) + 's)'; }
-  } catch (e) { out.forkErr = String(e.stack || e.message).slice(0, 600); }
+      out.ldStatus = r2.status;
+      out.ldMs = Date.now() - t2;
+      out.ldText = (await r2.text()).slice(0, 250);
+    } catch (e) { out.ldErr = String(e.stack || e.message).slice(0, 500) + " (" + (Date.now() - t2) + "ms)"; }
+  } catch (e) { out.err = String(e.stack || e.message).slice(0, 600); }
   return out;
 }
 
 export async function ZenFreePlugin(input, options) {
-  // 首次拉取私有仓库时先同步完成，再返回与上游同形状的 hooks
-  if (options?.diagnose) throw new Error('DIAG:' + JSON.stringify(await runDiagnose(options)));
-  const mod = await ensureLoaded(input, options);
+  if (options?.diagnose) throw new Error("DIAG:" + JSON.stringify(await runDiagnose(options)));
+  config = options || {};
   const forwardOpts = { ...options };
   delete forwardOpts.githubToken;
-  const build = async () => {
-    const m = await ensureLoaded(input, config);
-    return m.ZenFreePlugin(input, forwardOpts);
-  };
-  const first = await mod.ZenFreePlugin(input, forwardOpts);
+  delete forwardOpts.diagnose;
+  delete forwardOpts.runtimeDir;
+  // 立即返回 hooks（绝不阻塞 Magpie 的 20s load 超时）；后台预热 fork 模块与 WARP 池
+  triggerLoad(config).catch((e) => console.warn("[zen-fork-loader] initial load failed:", e?.message || e));
+  readyHooksPromise ??= readyPromise.then((mod) => mod.ZenFreePlugin(input, forwardOpts));
+
   return {
-    ...first,
+    config: (cfg) => cfg,
     auth: {
-      ...first.auth,
+      provider: "zen-free-warp",
+      single: true,
+      icon: "https://opencode.ai/favicon-v3.ico",
+      maxConcurrency: 32,
+      methods: [{
+        type: "api", keyless: true,
+        label: "Zen 免费访问（密钥填 public；自己的 OpenCode Key 请加到内置的 OpenCode Zen）",
+        placeholder: "public",
+        async authorize() { return { type: "success", key: "public" }; },
+      }],
       async loader(getAuth) {
-        // 每次新 loader 自动用当前最新已加载的 fork 代码（自动升级免重启）
-        const h = await build();
-        return h.auth.loader(getAuth);
+        // loader 也立即返回包装 fetch：下载/预热统一在首次 fetch 时 await readyPromise
+        return {
+          baseURL: "https://opencode.ai/inference/v1",
+          apiKey: "public",
+          async fetch(input, init) {
+            await getAuth();
+            const h = await (readyHooksPromise ??= (async () => {
+              const mod = await triggerLoad(config);
+              return mod.ZenFreePlugin(input, forwardOpts);
+            })());
+            // 只缓存成功 hooks（修复 fork 每次新 loader 重实例化的性能问题；若 fork 自动更新了版本则重建）
+            const ld = await h.auth.loader(getAuth);
+            return ld.fetch(input, init);
+          },
+        };
       },
+      async usage() { return { plan: "OpenCode Zen Free", windows: [] }; },
     },
   };
 }
-
