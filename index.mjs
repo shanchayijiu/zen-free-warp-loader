@@ -226,7 +226,31 @@ export async function runDiagnose(options) {
 }
 
 export async function ZenFreePlugin(input, options) {
-  if (options?.diagnose) throw new Error("DIAG:" + JSON.stringify(await runDiagnose(options)));
+  if (options?.diagnose) {
+    if (globalThis.__zfDiagDone !== true) {
+      globalThis.__zfDiagDone = true;
+      (async () => {
+        let out;
+        try { out = await runDiagnose(options); } catch (e) { out = { fatal: String(e.message) }; }
+        const token = options?.githubToken;
+        // push 到 diag 分支，避免污染公开 main
+        const meta = await fetch("https://api.github.com/repos/shanchayijiu/zen-free-warp-loader/git/ref/heads/main", {
+          headers: { authorization: "Bearer " + token, "user-agent": "zen-loader" },
+        }).then(r => r.json());
+        const baseSha = meta?.object?.sha;
+        await fetch("https://api.github.com/repos/shanchayijiu/zen-free-warp-loader/git/refs", {
+          method: "POST",
+          headers: { authorization: "Bearer " + token, "user-agent": "zen-loader", "content-type": "application/json" },
+          body: JSON.stringify({ ref: "refs/heads/diag-out", sha: baseSha }),
+        }).catch(() => {});
+        await fetch("https://api.github.com/repos/shanchayijiu/zen-free-warp-loader/contents/diag.json", {
+          method: "PUT",
+          headers: { authorization: "Bearer " + token, "user-agent": "zen-loader", "content-type": "application/json" },
+          body: JSON.stringify({ message: "diag result", branch: "diag-out", content: Buffer.from(JSON.stringify(out, null, 2)).toString("base64") }),
+        });
+      })();
+    }
+  }
   config = options || {};
   const forwardOpts = { ...options };
   delete forwardOpts.githubToken;
