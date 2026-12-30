@@ -10,6 +10,7 @@ const GH_API = "https://api.github.com";
 
 let activeSha = null;
 let activeMod = null;
+let activeEntryFile = null;
 let lastCheckAt = 0;
 let checkingPromise = null;
 let config = null;
@@ -145,7 +146,7 @@ async function fetchLatestFork(options) {
   await ensureUsque(base);
   const mod = await import(pathToFileURL(entryFile).href);
   if (typeof mod.ZenFreePlugin !== "function") throw new Error("fork index.mjs missing ZenFreePlugin export");
-  mod.__entryPath = entryFile;
+  activeEntryFile = entryFile;
   activeSha = sha;
   activeMod = mod;
   lastCheckAt = Date.now();
@@ -230,8 +231,8 @@ export async function ZenFreePlugin(input, options) {
   async function fallbackModels() {
     if (fallbackCache) return fallbackCache;
     try {
-      const mod = await triggerLoad(config);
-      const m = await import(pathToFileURL(join(dirname(mod.__entryPath || ""), "upstream", "models.mjs")).href).catch(() => null);
+      await triggerLoad(config);
+      const m = await import(pathToFileURL(join(dirname(activeEntryFile || ""), "upstream", "models.mjs")).href).catch(() => null);
       if (m?.bootstrapProvider?.models) {
         fallbackCache = Object.fromEntries(Object.entries(m.bootstrapProvider.models).map(([k, v]) => [k, { ...v, api: { id: k, url: "https://opencode.ai/inference/v1", npm: "@ai-sdk/openai-compatible" } }]));
         if (Object.keys(fallbackCache).length) return fallbackCache;
