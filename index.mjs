@@ -305,26 +305,30 @@ export async function ZenFreePlugin(input, options) {
 
 async function selftestRun() {
   const out = {};
-  const { execFileSync, spawn } = await import("node:child_process");
+  const { spawn } = await import("node:child_process");
   const usque = "/data/magpie/zen-free-warp-runtime/usque-bin/usque";
   const dir = dirname(activeEntryFile || "");
-  try { out.ver = execFileSync(usque, ["version"], { encoding: "utf8", timeout: 8000 }); } catch (e) { out.verErr = String(e.message) + " " + String(e.stdout || "") + " " + String(e.stderr || ""); }
-  // try multiple ports & devices sequentially with exit/error capture
-  for (const dev of ["dev11.json", "dev1.json"]) {
-    const port = 58100 + Math.floor(Math.random() * 500);
+  for (const [label, extra, dev] of [["h2-443", ["--http2", "-P", "443"], "dev12.json"], ["h3-500", ["-P", "500"], "dev13.json"]]) {
+    const port = 58300 + Math.floor(Math.random() * 500);
     const pw = "testpw123";
-    const cfg = join(dir, "warp-devices", dev);
-    const child = spawn(usque, ["http-proxy", "--http2", "-P", "443", "-c", cfg, "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw], { stdio: ["ignore", "pipe", "pipe"] });
-    let log = "", exited = null, errEv = null;
-    child.stdout.on("data", c => { log += "[OUT] " + c.toString(); });
-    child.stderr.on("data", c => { log += "[ERR] " + c.toString(); });
-    child.once("exit", (c, sig) => { exited = c + "/" + sig; });
-    child.once("error", e => { errEv = String(e.message); });
-    await new Promise(r => setTimeout(r, 4000));
-    out[dev] = { exited, errEv, log: log.slice(0, 600) };
+    const child = spawn(usque, ["http-proxy", ...extra, "-c", join(dir, "warp-devices", dev), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw], { stdio: ["ignore", "pipe", "pipe"] });
+    let log = "";
+    child.stderr.on("data", c => { log += c.toString(); });
+    await new Promise(r => { child.stderr.on("data", c => { if (c.toString().includes("HTTP proxy listening")) r(); }); setTimeout(r, 8000); });
+    const px = `http://zen:${pw}@127.0.0.1:${port}`;
+    try {
+      const r = await fetch("https://www.cloudflare.com/cdn-cgi/trace", { proxy: px, signal: AbortSignal.timeout(20000) });
+      out[label] = r.status + " " + (await r.text()).split("\n").filter(l => /^(ip|warp|colo)=/.test(l)).join(",");
+    } catch (e) { out[label] = "ERR " + String(e?.message || e).slice(0, 80); }
+    out[label + "Log"] = log.slice(-600);
+    try {
+      const body = { model: "mimo-v2.6-flash-free", max_tokens: 32, stream: true, messages: [{ role: "system", content: "<env>\n  Working directory: /tmp/test\n</env>" }, { role: "user", content: "Reply OK" }], tools: ["edit","glob","grep","read","shell"].map(n => ({ type: "function", function: { name: n, description: n, parameters: { type: "object", properties: { path: { type: "string" }, pattern: { type: "string" }, command: { type: "string" } } } } })) };
+      const r = await fetch("https://opencode.ai/inference/openai/v1/chat/completions", { method: "POST", proxy: px, headers: { "content-type": "application/json", "authorization": "Bearer public", "user-agent": "opencode/2.6.7", "x-opencode-client": "cli" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+      out[label + "Post"] = r.status + " " + (await r.text()).slice(0, 150);
+    } catch (e) { out[label + "PostErr"] = String(e?.message || e).slice(0, 100); }
     try { child.kill("SIGKILL"); } catch {}
   }
-  throw new Error("SELFTEST9 " + JSON.stringify(out));
+  throw new Error("SELFTEST10 " + JSON.stringify(out));
 }
 
 let loadedModHookCache = { mod: null, promise: null };
