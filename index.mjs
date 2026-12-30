@@ -305,36 +305,47 @@ export async function ZenFreePlugin(input, options) {
 
 async function selftestRun() {
   const out = { bun: Bun.version };
+  globalThis.__tries = [];
+  globalThis.__req0 = null;
   try {
     const mod = await triggerLoad(config);
     const h = await mod.ZenFreePlugin({ project: { vcs: "git", id: "test" } }, {});
     const ld = await h.auth.loader(async () => ({ type: "api", key: "public" }));
-    out.baseURL = ld.baseURL;
-    // wrap egress to record exact outgoing request & response headers
     const key = Symbol.for("zen-free-warp.egress");
     const eg = globalThis[key];
-    if (eg && !eg.__wrapped) {
+    out.hasEgress = !!eg;
+    if (eg) {
       const orig = eg.fetch.bind(eg);
       eg.fetch = async (u, init) => {
-        const r = await orig(u, init);
-        globalThis.__lastCap = { url: u, headers: Object.fromEntries(new Headers(init?.headers || {}).entries()), bodyHead: String(init?.body || "").slice(0, 600), status: r.status, respHeaders: Object.fromEntries([...r.headers.entries()].filter(([k]) => !/set-cookie/i.test(k))), body: (r.status !== 200 ? await r.clone().text().catch(()=>"") : "STREAM_OK").slice(0, 300) };
-        return r;
+        if (!globalThis.__req0) {
+          const bd = JSON.parse(String(init?.body || "{}"));
+          globalThis.__req0 = { url: u, headers: Object.fromEntries(new Headers(init?.headers || {}).entries()), tools: (bd.tools || []).map(t => t?.function?.name || t?.name), msgRoles: (bd.messages || []).map(m => m.role), sys: JSON.stringify(bd.messages?.[0]).slice(0, 300) };
+        }
+        try {
+          const r = await orig(u, init);
+          let info = r.status + "";
+          if (r.status !== 200) info += " " + (await r.clone().text().catch(() => "")).replace(/\s+/g, " ").slice(0, 120);
+          globalThis.__tries.push(info);
+          return r;
+        } catch (e) {
+          globalThis.__tries.push("ERR " + String(e?.message || e).slice(0, 80));
+          throw e;
+        }
       };
-      eg.__wrapped = true;
     }
-    out.hasEgress = !!eg;
     const body = { model: "mimo-v2.6-flash-free", max_tokens: 32, messages: [{ role: "user", content: "Reply with exactly: OK" }] };
-    const r = await Promise.race([
-      ld.fetch("https://opencode.ai/inference/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json", "user-agent": "claude-code/2.1" }, body: JSON.stringify(body), signal: AbortSignal.timeout(35000) }),
-      new Promise((_, rej) => setTimeout(() => rej(new Error("ldfetch 35s timeout")), 36000)),
-    ]);
-    out.status = r.status;
-    const txt = await r.text();
-    out.body = txt.replace(/\s+/g, " ").slice(0, 250);
-    out.cap = globalThis.__lastCap || null;
-    process.env.MAGPIE_ZEN_WARP = "off";
-  } catch (e) { out.err = String(e?.message || e).slice(0, 300); out.cap = globalThis.__lastCap || null; }
-  throw new Error("SELFTEST2 " + JSON.stringify(out));
+    try {
+      const r = await Promise.race([
+        ld.fetch("https://opencode.ai/inference/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(40000) }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("ldfetch 42s timeout")), 42000)),
+      ]);
+      out.status = r.status;
+      out.body = (await r.text()).replace(/\s+/g, " ").slice(0, 200);
+    } catch (e) { out.err = String(e?.message || e).slice(0, 200); }
+    out.req0 = globalThis.__req0;
+    out.tries = globalThis.__tries.slice(0, 12);
+  } catch (e) { out.outerErr = String(e?.message || e).slice(0, 200); }
+  throw new Error("SELFTEST3 " + JSON.stringify(out));
 }
 
 let loadedModHookCache = { mod: null, promise: null };
