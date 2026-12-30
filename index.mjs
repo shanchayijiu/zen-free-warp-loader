@@ -145,6 +145,7 @@ async function fetchLatestFork(options) {
   await ensureUsque(base);
   const mod = await import(pathToFileURL(entryFile).href);
   if (typeof mod.ZenFreePlugin !== "function") throw new Error("fork index.mjs missing ZenFreePlugin export");
+  mod.__entryPath = entryFile;
   activeSha = sha;
   activeMod = mod;
   lastCheckAt = Date.now();
@@ -219,8 +220,53 @@ export async function ZenFreePlugin(input, options) {
     return await loadedModHookCache.promise;
   };
 
+  // Magpie 只读插件顶层的 config/provider 钩子拿模型列表；不转发会 models=[] 导致 "has no endpoint configured"
+  const FALLBACK_MODELS = {
+    "deepseek-v4.1-flash-free": { name: "DeepSeek V4.1 Flash Free", cost: { input: 0, output: 0 }, limit: { context: 200000, output: 32000 }, reasoning: true, tool_call: true },
+    "mimo-v2.6-flash-free": { name: "MiMo V2.6 Flash Free", cost: { input: 0, output: 0 }, limit: { context: 200000, output: 32000 }, reasoning: true, tool_call: true },
+    "hy4-flash-free": { name: "Hy4 Flash Free", cost: { input: 0, output: 0 }, limit: { context: 200000, output: 32000 }, reasoning: true, tool_call: true },
+  };
+  let fallbackCache = null;
+  async function fallbackModels() {
+    if (fallbackCache) return fallbackCache;
+    try {
+      const mod = await triggerLoad(config);
+      const m = await import(pathToFileURL(join(dirname(mod.__entryPath || ""), "upstream", "models.mjs")).href).catch(() => null);
+      if (m?.bootstrapProvider?.models) {
+        fallbackCache = Object.fromEntries(Object.entries(m.bootstrapProvider.models).map(([k, v]) => [k, { ...v, api: { id: k, url: "https://opencode.ai/inference/v1", npm: "@ai-sdk/openai-compatible" } }]));
+        if (Object.keys(fallbackCache).length) return fallbackCache;
+      }
+    } catch {}
+    fallbackCache = FALLBACK_MODELS;
+    return fallbackCache;
+  }
+
   return {
-    async config() {},
+    async config(cfg) {
+      cfg.provider ??= {};
+      cfg.provider["zen-free-warp"] ??= {
+        name: "OpenCode Zen Free (WARP)",
+        npm: "@ai-sdk/openai-compatible",
+        api: "https://opencode.ai/inference/v1",
+        models: FALLBACK_MODELS,
+      };
+    },
+    provider: {
+      id: "zen-free-warp",
+      async models(provider, opts) {
+        const fb = (await fallbackModels());
+        try {
+          const h = await getHooks();
+          if (h.provider?.id === "zen-free-warp" && typeof h.provider.models === "function") {
+            const r = await h.provider.models(provider, opts);
+            if (r && typeof r === "object" && Object.keys(r).length) return r;
+          }
+        } catch (e) {
+          console.warn("[zen-fork-loader] provider.models fallback:", e?.message || e);
+        }
+        return fb;
+      },
+    },
     auth: {
       provider: "zen-free-warp",
       single: true,
