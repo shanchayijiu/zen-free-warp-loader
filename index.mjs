@@ -188,47 +188,31 @@ export async function runDiagnose(options) {
   const base = runtimeBase(options);
   const out = {};
   try {
-    const t0 = Date.now();
     await ensureUsque(base);
-    const mod = await fetchLatestFork(options);
-    out.prepMs = Date.now() - t0;
-    const vdir = join(base, "versions", activeSha);
-    const bin = join(process.env.MAGPIE_ZEN_WARP_DIR, "usque");
-    const spawn = (await import("node:child_process")).spawn;
-    const kids = [];
-    // 测 3 个不同端口和参数组合
-    for (let i = 0; i < 3; i++) {
-      const port = 29600 + i;
-      const args = ["http-proxy", "-c", join(vdir, "warp-devices", `dev${i + 1}.json`), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", "pw", "-P", "500"];
-      if (i === 2) args.push("--http2");
-      const child = spawn(bin, args, { cwd: process.env.MAGPIE_ZEN_WARP_DIR, env: { HOME: process.env.MAGPIE_ZEN_WARP_DIR, PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] });
-      let log = "";
-      child.stdout.on("data", d => { log += d.toString(); });
-      child.stderr.on("data", d => { log += d.toString(); });
-      kids.push({ child, port, getLog: () => log, label: i === 2 ? "http2-443-default" : `p500-${i}` });
-    }
-    await new Promise(r => setTimeout(r, 5000));
-    for (const k of kids) {
-      const st0 = Date.now();
-      try {
-        const tr = await fetch("https://cloudflare.com/cdn-cgi/trace", { proxy: `http://zen:pw@127.0.0.1:${k.port}`, signal: AbortSignal.timeout(12000) });
-        const txt = await tr.text();
-        out[k.label] = { trace: txt.split("\n").filter(l => l.startsWith("ip=") || l.startsWith("warp=")).join(" "), ms: Date.now() - st0, log: k.getLog().slice(-400) };
-        // 再测一条真实 chat
-        const c0 = Date.now();
-        const r = await fetch("https://opencode.ai/inference/openai/v1/chat/completions", {
-          method: "POST",
-          proxy: `http://zen:pw@127.0.0.1:${k.port}`,
-          headers: { authorization: "Bearer public", "content-type": "application/json", "user-agent": "opencode/latest/2.6.7/cli", "x-opencode-client": "cli" },
-          body: JSON.stringify({ model: "deepseek-v4.1-flash-free", max_tokens: 64, stream: true, messages: [{ role: "system", content: "You are OpenCode.\n<env>\n  Working directory: /home/user\n</env>" }, { role: "user", content: "Say OK" }], tools: [{ type: "function", function: { name: "shell", parameters: { type: "object", properties: { command: { type: "string" } } } } }] }),
-          signal: AbortSignal.timeout(20000),
-        });
-        out[k.label].chatStatus = r.status;
-        out[k.label].chatMs = Date.now() - c0;
-        out[k.label].chatText = (await r.text()).slice(0, 150);
-      } catch (e) { out[k.label] = { err: e.message, ms: Date.now() - st0, log: k.getLog().slice(-500) }; }
-    }
-    for (const k of kids) k.child.kill("SIGKILL");
+    await fetchLatestFork(options);
+    const w = await import(pathToFileURL(join(base, "versions", activeSha, "warp.mjs")).href);
+    const dir = process.env.MAGPIE_ZEN_WARP_DIR;
+    // 直接复刻 warpTransport 的 start 检查 trace，看为什么 trace 失败
+    process.env.MAGPIE_ZEN_WARP = "only";
+    process.env.MAGPIE_ZEN_WARP_POOL = "3";
+    process.env.MAGPIE_ZEN_WARP_OVERFLOW = "0";
+    const eg = w.warpTransport({ ...process.env });
+    out.egCreated = !!eg;
+    await new Promise(r => setTimeout(r, 8000));
+    out.ps = (() => { try { return execFileSync("ps", ["-eo", "pid,args"], { encoding: "utf8" }).split("\n").filter(l => l.includes("usque") && l.includes("http-proxy")).slice(0, 8); } catch (e) { return e.message; } })();
+    try {
+      const t0 = Date.now();
+      const r = await eg.fetch("https://opencode.ai/inference/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { authorization: "Bearer public", "content-type": "application/json", "user-agent": "opencode/latest/2.6.7/cli", "x-opencode-client": "cli" },
+        body: JSON.stringify({ model: "deepseek-v4.1-flash-free", max_tokens: 64, stream: true, messages: [{ role: "system", content: "You are OpenCode.\n<env>\n  Working directory: /home/user\n</env>" }, { role: "user", content: "Say OK" }], tools: [{ type: "function", function: { name: "shell", description: "Not available.", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } }] }),
+        signal: AbortSignal.timeout(25000),
+      });
+      out.egStatus = r.status;
+      out.egMs = Date.now() - t0;
+      out.egText = (await r.text()).slice(0, 250);
+    } catch (e) { out.egErr = e.stack || e.message; }
+    eg.close?.();
   } catch (e) { out.err = String(e.stack || e.message).slice(0, 600); }
   return out;
 }
