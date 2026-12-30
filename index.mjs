@@ -305,29 +305,26 @@ export async function ZenFreePlugin(input, options) {
 
 async function selftestRun() {
   const out = {};
-  const { spawn } = await import("node:child_process");
-  const baseDir = existsSync("/data/magpie/zen-free-warp-runtime/usque-bin/usque") ? "/data/magpie/zen-free-warp-runtime/usque-bin" : process.env.MAGPIE_ZEN_WARP_DIR;
-  out.usquePath = baseDir + "/usque";
-  out.exists = existsSync(out.usquePath);
-  const usque = out.usquePath;
+  const { execFileSync, spawn } = await import("node:child_process");
+  const usque = "/data/magpie/zen-free-warp-runtime/usque-bin/usque";
   const dir = dirname(activeEntryFile || "");
-  out.envProxy = { http: process.env.HTTP_PROXY || process.env.http_proxy || "", https: process.env.HTTPS_PROXY || process.env.https_proxy || "", no: process.env.NO_PROXY || process.env.no_proxy || "" };
-  for (const [label, extra] of [["h2-443", ["--http2", "-P", "443"]], ["h2-500", ["--http2", "-P", "500"]], ["h3-500", ["-P", "500"]]]) {
-    const port = 58000 + Math.floor(Math.random() * 3000);
+  try { out.ver = execFileSync(usque, ["version"], { encoding: "utf8", timeout: 8000 }); } catch (e) { out.verErr = String(e.message) + " " + String(e.stdout || "") + " " + String(e.stderr || ""); }
+  // try multiple ports & devices sequentially with exit/error capture
+  for (const dev of ["dev11.json", "dev1.json"]) {
+    const port = 58100 + Math.floor(Math.random() * 500);
     const pw = "testpw123";
-    const child = spawn(usque, ["http-proxy", ...extra, "-c", join(dir, "warp-devices", "dev10.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw], { stdio: ["ignore", "pipe", "pipe"] });
-    let log = "";
-    child.stderr.on("data", c => { log += c.toString(); });
-    const px = `http://zen:${pw}@127.0.0.1:${port}`;
-    // wait 6s for tunnel to establish on outbound activity
-    try {
-      const r = await fetch("https://www.cloudflare.com/cdn-cgi/trace", { proxy: px, signal: AbortSignal.timeout(18000) });
-      out[label] = r.status + " " + (await r.text()).split("\n").filter(l => /^(ip|warp|colo)=/.test(l)).join(",");
-    } catch (e) { out[label] = "ERR " + String(e?.message || e).slice(0, 80); }
-    out[label + "Log"] = log.slice(-500);
+    const cfg = join(dir, "warp-devices", dev);
+    const child = spawn(usque, ["http-proxy", "--http2", "-P", "443", "-c", cfg, "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw], { stdio: ["ignore", "pipe", "pipe"] });
+    let log = "", exited = null, errEv = null;
+    child.stdout.on("data", c => { log += "[OUT] " + c.toString(); });
+    child.stderr.on("data", c => { log += "[ERR] " + c.toString(); });
+    child.once("exit", (c, sig) => { exited = c + "/" + sig; });
+    child.once("error", e => { errEv = String(e.message); });
+    await new Promise(r => setTimeout(r, 4000));
+    out[dev] = { exited, errEv, log: log.slice(0, 600) };
     try { child.kill("SIGKILL"); } catch {}
   }
-  throw new Error("SELFTEST8 " + JSON.stringify(out));
+  throw new Error("SELFTEST9 " + JSON.stringify(out));
 }
 
 let loadedModHookCache = { mod: null, promise: null };
