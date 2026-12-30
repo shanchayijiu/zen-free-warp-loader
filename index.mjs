@@ -1,0 +1,181 @@
+// zen-free-warp-loader — 公开薄引导器：让无 git 的远程 Magpie 自动运行私有仓库 zen-free-fork。
+// 代码本身不含任何密钥。GitHub token 由管理员通过 Magpie 的插件 options 传入（存在本机 plugins.json）。
+import { existsSync, mkdirSync, writeFileSync, renameSync, chmodSync, readFileSync, rmSync, accessSync, constants, statSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { homedir } from "node:os";
+import { pathToFileURL } from "node:url";
+
+const USQUE_VER = "5.0.0";
+const GH_API = "https://api.github.com";
+
+let activeSha = null;
+let activeMod = null;
+let lastCheckAt = 0;
+let checkingPromise = null;
+let config = null;
+
+function runtimeBase(options) {
+  if (options?.runtimeDir) return options.runtimeDir;
+  if (process.env.ZEN_LOADER_RUNTIME_DIR) return process.env.ZEN_LOADER_RUNTIME_DIR;
+  // 优先用容器挂载卷 /data/magpie（持久），否则回落 HOME
+  try {
+    if (existsSync("/data/magpie") && statSync("/data/magpie").isDirectory()) {
+      accessSync("/data/magpie", constants.W_OK);
+      return "/data/magpie/zen-free-warp-runtime";
+    }
+  } catch {}
+  return join(homedir(), ".cache", "zen-free-warp-loader");
+}
+
+async function ghFetch(url, token, extra = {}) {
+  const headers = { "user-agent": "zen-free-warp-loader", accept: "application/vnd.github+json", ...(extra.headers || {}) };
+  if (token) headers.authorization = `Bearer ${token}`;
+  const r = await fetch(url, { ...extra, headers, signal: AbortSignal.timeout(90000), redirect: "follow" });
+  if (!r.ok) {
+    const body = await r.text().catch(() => "");
+    throw new Error(`GitHub HTTP ${r.status} for ${url.replace(/\/repos\/[^/]+\/[^/]+/, "/repos/<repo>")}: ${body.slice(0, 200)}`);
+  }
+  return r;
+}
+
+// 纯 JS 解压 zip（支持 stored=0 与 deflate=8），不依赖宿主 unzip/tar/git 命令
+async function unzipEntry(arrayBuf, wantedName) {
+  const view = new DataView(arrayBuf);
+  for (let i = arrayBuf.byteLength - 22; i >= Math.max(0, arrayBuf.byteLength - 65558); i--) {
+    if (view.getUint32(i, true) !== 0x06054b50) continue;
+    let pos = view.getUint32(i + 16, true);
+    const count = view.getUint16(i + 10, true);
+    for (let n = 0; n < count; n++) {
+      const method = view.getUint16(pos + 10, true);
+      const compSize = view.getUint32(pos + 20, true);
+      const nameLen = view.getUint16(pos + 28, true);
+      const extraLen = view.getUint16(pos + 30, true);
+      const commentLen = view.getUint16(pos + 32, true);
+      const localOff = view.getUint32(pos + 42, true);
+      const name = new TextDecoder().decode(new Uint8Array(arrayBuf, pos + 46, nameLen));
+      if (name === wantedName || (!name.endsWith("/") && wantedName === null)) {
+        const lNameLen = view.getUint16(localOff + 26, true);
+        const lExtraLen = view.getUint16(localOff + 28, true);
+        const start = localOff + 30 + lNameLen + lExtraLen;
+        const data = new Uint8Array(arrayBuf, start, compSize);
+        if (method === 0) return data;
+        const ds = new DecompressionStream("deflate-raw");
+        return await new Response(new Blob([data]).stream().pipeThrough(ds)).bytes();
+      }
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+  }
+  throw new Error(`entry ${wantedName} not found in zip`);
+}
+
+async function ensureUsque(base) {
+  if (process.env.MAGPIE_ZEN_WARP === "off") return null;
+  const dir = process.env.MAGPIE_ZEN_WARP_DIR && existsSync(process.env.MAGPIE_ZEN_WARP_DIR + "/usque" + (process.platform === "win32" ? ".exe" : ""))
+    ? process.env.MAGPIE_ZEN_WARP_DIR
+    : join(base, "usque-bin");
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const bin = join(dir, "usque" + ext);
+  if (!existsSync(bin) || statSync(bin).size < 1000000) {
+    mkdirSync(dir, { recursive: true });
+    const archMap = { x64: "amd64", arm64: "arm64" };
+    const platMap = { linux: "linux", win32: "windows", darwin: "darwin" };
+    const a = archMap[process.arch], p = platMap[process.platform];
+    if (!a || !p) throw new Error("unsupported platform for usque: " + process.platform + "/" + process.arch);
+    const url = `https://github.com/Diniboy1123/usque/releases/download/v${USQUE_VER}/usque_${USQUE_VER}_${p}_${a}.zip`;
+    // Bun fetch 自动尊重 HTTPS_PROXY / HTTP_PROXY（本地受限网络走代理，海外服务器直连）
+    const r = await fetch(url, { signal: AbortSignal.timeout(120000), redirect: "follow" });
+    if (!r.ok) throw new Error(`usque download HTTP ${r.status}`);
+    const bytes = await unzipEntry(await r.arrayBuffer(), "usque" + ext);
+    const tmp = bin + ".tmp";
+    writeFileSync(tmp, bytes);
+    if (process.platform !== "win32") chmodSync(tmp, 0o755);
+    renameSync(tmp, bin);
+  }
+  process.env.MAGPIE_ZEN_WARP_DIR = dir;
+  if (!process.env.MAGPIE_ZEN_WARP) process.env.MAGPIE_ZEN_WARP = "only";
+  return dir;
+}
+
+async function fetchLatestFork(options) {
+  const token = options?.githubToken || process.env.ZEN_LOADER_GH_TOKEN || "";
+  const repo = options?.repo || "shanchayijiu/zen-free-fork";
+  const ref = options?.ref || "main";
+  const base = runtimeBase(options);
+
+  const meta = await (await ghFetch(`${GH_API}/repos/${repo}/commits/${encodeURIComponent(ref)}`, token)).json();
+  const sha = meta?.sha;
+  if (!sha) throw new Error("could not resolve commit sha");
+
+  const vdir = join(base, "versions", sha);
+  const entryFile = join(vdir, "index.mjs");
+  if (!existsSync(join(vdir, ".ok")) || !existsSync(entryFile)) {
+    const tarResp = await ghFetch(`${GH_API}/repos/${repo}/tarball/${sha}`, token);
+    const tarBuf = new Uint8Array(await tarResp.arrayBuffer());
+    const files = await new Bun.Archive(tarBuf).files();
+    const stage = join(base, "staging-" + sha);
+    rmSync(stage, { recursive: true, force: true });
+    mkdirSync(stage, { recursive: true });
+    for (const [name, blob] of files.entries()) {
+      // 去掉 GitHub tarball 的顶层 <owner>-<repo>-<sha>/ 目录
+      const idx = name.indexOf("/");
+      if (idx < 0) continue;
+      const rel = name.slice(idx + 1);
+      if (!rel || rel.includes("..")) continue;
+      const dest = join(stage, rel);
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, new Uint8Array(await blob.arrayBuffer()));
+    }
+    writeFileSync(join(stage, ".ok"), sha);
+    mkdirSync(dirname(vdir), { recursive: true });
+    rmSync(vdir, { recursive: true, force: true });
+    renameSync(stage, vdir);
+  }
+
+  await ensureUsque(base);
+  const mod = await import(pathToFileURL(entryFile).href);
+  if (typeof mod.ZenFreePlugin !== "function") throw new Error("fork index.mjs missing ZenFreePlugin export");
+  activeSha = sha;
+  activeMod = mod;
+  lastCheckAt = Date.now();
+  return mod;
+}
+
+async function ensureLoaded(input, options) {
+  config = options || config || {};
+  if (!activeMod) {
+    if (!checkingPromise) {
+      checkingPromise = fetchLatestFork(config).finally(() => { checkingPromise = null; });
+    }
+    return await checkingPromise;
+  }
+  // 后台每 5 分钟检查一次私有仓库更新；失败不影响当前可用版本
+  if (Date.now() - lastCheckAt > 5 * 60 * 1000) {
+    checkingPromise ??= fetchLatestFork(config).catch((e) => {
+      console.warn("[zen-fork-loader] update check failed (keep running current):", e?.message || e);
+    }).finally(() => { checkingPromise = null; });
+  }
+  return activeMod;
+}
+
+export async function ZenFreePlugin(input, options) {
+  // 首次拉取私有仓库时先同步完成，再返回与上游同形状的 hooks
+  const mod = await ensureLoaded(input, options);
+  const forwardOpts = { ...options };
+  delete forwardOpts.githubToken;
+  const build = async () => {
+    const m = await ensureLoaded(input, config);
+    return m.ZenFreePlugin(input, forwardOpts);
+  };
+  const first = await mod.ZenFreePlugin(input, forwardOpts);
+  return {
+    ...first,
+    auth: {
+      ...first.auth,
+      async loader(getAuth) {
+        // 每次新 loader 自动用当前最新已加载的 fork 代码（自动升级免重启）
+        const h = await build();
+        return h.auth.loader(getAuth);
+      },
+    },
+  };
+}

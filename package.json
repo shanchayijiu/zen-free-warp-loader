@@ -1,0 +1,12 @@
+{
+  "name": "zen-free-warp-loader",
+  "version": "1.0.0",
+  "description": "Bootstrap loader for zen-free-warp (private repo auto-pull, no git binary required on host)",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": { ".": "./index.mjs" },
+  "magpie": {
+    "icon": "https://opencode.ai/favicon-v3.ico",
+    "maxConcurrency": 32
+  }
+}
