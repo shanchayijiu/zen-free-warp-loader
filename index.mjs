@@ -304,38 +304,31 @@ export async function ZenFreePlugin(input, options) {
 
 
 async function selftestRun() {
-  const out = { bun: Bun.version };
+  const out = {};
+  const { execFileSync, spawn } = await import("node:child_process");
+  const usque = process.env.MAGPIE_ZEN_WARP_DIR + "/usque";
+  const dir = dirname(activeEntryFile || "");
+  try { out.help = execFileSync(usque, ["http-proxy", "--help"], { encoding: "utf8", timeout: 10000 }); } catch (e) { out.help = String(e.stdout || "") + String(e.message); }
+  out.arch = process.arch + " " + process.platform;
+  const port = 57321 + Math.floor(Math.random() * 2000);
+  const pw = "testpw123";
+  const child = spawn(usque, ["http-proxy", "-c", join(dir, "warp-devices", "dev9.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw, "-P", "500"], { stdio: ["ignore", "pipe", "pipe"] });
+  let log = "";
+  child.stderr.on("data", c => { log += c.toString(); });
+  await new Promise(r => setTimeout(r, 8000));
+  const px = `http://zen:${pw}@127.0.0.1:${port}`;
   try {
-    const { spawn } = await import("node:child_process");
-    const dir = dirname(activeEntryFile || "");
-    const usque = process.env.MAGPIE_ZEN_WARP_DIR + "/usque";
-    const port = 55321 + Math.floor(Math.random() * 3000);
-    const pw = "testpw123";
-    const child = spawn(usque, ["http-proxy", "-c", join(dir, "warp-devices", "dev8.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw, "-P", "500"], { stdio: ["ignore", "pipe", "pipe"] });
-    let ulog = "";
-    child.stderr.on("data", c => { ulog += c.toString(); });
-    await new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error("usque ready timeout")), 15000);
-      child.stderr.on("data", c => { if (c.toString().includes("HTTP proxy listening")) { clearTimeout(t); res(); } });
-      child.once("exit", code => { clearTimeout(t); rej(new Error("usque exit " + code)); });
-    });
-    const px = `http://zen:${pw}@127.0.0.1:${port}`;
-    const targets = [
-      "https://api64.ipify.org?format=json",
-      "https://ifconfig.me/ip",
-      "https://cloudflare.com/cdn-cgi/trace",
-      "https://[2606:4700:4700::1111]/cdn-cgi/trace",
-    ];
-    for (const u of targets) {
-      try {
-        const r = await fetch(u, { proxy: px, headers: { host: u.includes("1111") ? "cloudflare.com" : undefined }, tls: u.includes("1111") ? { rejectUnauthorized: false } : undefined, signal: AbortSignal.timeout(12000) });
-        out[u.split("/")[2].slice(0, 20)] = r.status + " " + (await r.text()).replace(/\s+/g, " ").slice(0, 120);
-      } catch (e) { out[u.split("/")[2].slice(0, 20)] = "ERR " + String(e?.message || e).slice(0, 80); }
-    }
-    out.usqueLog = ulog.replace(/\s+/g, " ").slice(0, 300);
-    try { child.kill("SIGKILL"); } catch {}
-  } catch (e) { out.err = String(e?.message || e).slice(0, 200); }
-  throw new Error("SELFTEST4 " + JSON.stringify(out));
+    const r = await fetch("https://www.cloudflare.com/cdn-cgi/trace", { proxy: px, signal: AbortSignal.timeout(12000) });
+    out.trace = (await r.text()).replace(/\n/g, " ");
+  } catch (e) { out.traceErr = String(e?.message || e); }
+  try {
+    const body = { model: "mimo-v2.6-flash-free", max_tokens: 32, stream: true, messages: [{ role: "system", content: "<env>\n  Working directory: /tmp/test\n  Is directory a git repo: yes\n</env>" }, { role: "user", content: "Reply OK" }], tools: ["edit","glob","grep","read","shell"].map(n => ({ type: "function", function: { name: n, description: n, parameters: { type: "object", properties: { path: { type: "string" }, pattern: { type: "string" }, command: { type: "string" } } } } })) };
+    const r = await fetch("https://opencode.ai/inference/openai/v1/chat/completions", { method: "POST", proxy: px, headers: { "content-type": "application/json", "authorization": "Bearer public", "user-agent": "opencode/2.6.7", "x-opencode-client": "cli" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+    out.post = r.status + " " + (await r.text()).slice(0, 150);
+  } catch (e) { out.postErr = String(e?.message || e); }
+  try { child.kill("SIGKILL"); } catch {}
+  out.log = log.slice(-1200);
+  throw new Error("SELFTEST5 " + JSON.stringify(out));
 }
 
 let loadedModHookCache = { mod: null, promise: null };
