@@ -221,6 +221,20 @@ export async function runDiagnose(options) {
       out.eg2Text = (await r.text()).slice(0, 250);
       eg2.close?.();
     } catch (e) { out.eg2Err = e.message; }
+    // 单起 1 条 usque 测试 www.cloudflare.com trace 和 chat（完整 error body）
+    const cp2 = (await import('node:child_process')).spawn(join(process.env.MAGPIE_ZEN_WARP_DIR, 'usque'), ['http-proxy', '-c', join(base, 'versions', activeSha, 'warp-devices', 'dev22.json'), '-b', '127.0.0.1', '-p', '29888', '-u', 'zen', '-w', 'pw', '-P', '500'], { cwd: process.env.MAGPIE_ZEN_WARP_DIR, env: { HOME: process.env.MAGPIE_ZEN_WARP_DIR, PATH: '/usr/bin:/bin' } });
+    let lg2 = '';
+    cp2.stderr.on('data', d => lg2 += d.toString());
+    await new Promise(r => setTimeout(r, 2000));
+    for (const trU of ['https://www.cloudflare.com/cdn-cgi/trace', 'https://cloudflare.com/cdn-cgi/trace']) {
+      const t0 = Date.now();
+      try {
+        const rr = await fetch(trU, { proxy: 'http://zen:pw@127.0.0.1:29888', signal: AbortSignal.timeout(10000), redirect: 'error' });
+        out[trU] = rr.status + ' ' + (await rr.text()).match(/ip=\S+|warp=\w+/g)?.join(' ') + ' ' + (Date.now() - t0) + 'ms';
+      } catch (e) { out[trU] = 'ERR ' + e.message + ' ' + (Date.now() - t0) + 'ms'; }
+    }
+    out.uspLog = lg2.slice(-1000);
+    cp2.kill('SIGKILL');
     eg.close?.();
   } catch (e) { out.err = String(e.stack || e.message).slice(0, 600); }
   return out;
