@@ -312,7 +312,7 @@ async function selftestRun() {
   out.arch = process.arch + " " + process.platform;
   const port = 57321 + Math.floor(Math.random() * 2000);
   const pw = "testpw123";
-  const child = spawn(usque, ["http-proxy", "-c", join(dir, "warp-devices", "dev9.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw, "-P", "500"], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(usque, ["http-proxy", "-F", "-c", join(dir, "warp-devices", "dev9.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw, "-P", "500"], { stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   child.stderr.on("data", c => { log += c.toString(); });
   await new Promise(r => setTimeout(r, 8000));
@@ -328,7 +328,7 @@ async function selftestRun() {
   } catch (e) { out.postErr = String(e?.message || e); }
   try { child.kill("SIGKILL"); } catch {}
   out.log = log.slice(-1200);
-  throw new Error("SELFTEST5 " + JSON.stringify(out));
+  throw new Error("SELFTEST6 " + JSON.stringify(out));
 }
 
 let loadedModHookCache = { mod: null, promise: null };
