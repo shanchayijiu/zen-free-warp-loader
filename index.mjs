@@ -189,38 +189,46 @@ export async function runDiagnose(options) {
   const out = {};
   try {
     const t0 = Date.now();
-    const mod = await triggerLoad(options);
     await ensureUsque(base);
-    out.loadMs = Date.now() - t0;
-    const w = await import(pathToFileURL(join(base, "versions", activeSha, "warp.mjs")).href);
-    process.env.MAGPIE_ZEN_WARP = "only";
-    const eg = w.warpTransport({ ...process.env, MAGPIE_ZEN_WARP_POOL: "4", MAGPIE_ZEN_WARP_OVERFLOW: "1" });
-    // 用 warpTransport 直接发一个真实请求（绕开 provider 包装，测纯隧道池）
-    const t1 = Date.now();
-    const r = await eg.fetch("https://opencode.ai/inference/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { authorization: "Bearer public", "content-type": "application/json", "user-agent": "opencode/latest/2.6.7/cli", "x-opencode-client": "cli" },
-      body: JSON.stringify({ model: "deepseek-v4.1-flash-free", max_tokens: 64, stream: true, messages: [{ role: "system", content: "You are OpenCode.\n<env>\n  Working directory: /home/user\n</env>" }, { role: "user", content: "Say OK" }], tools: [{ type: "function", function: { name: "shell", parameters: { type: "object", properties: { command: { type: "string" } } } } }] }),
-      signal: AbortSignal.timeout(30000),
-    });
-    out.warpStatus = r.status;
-    out.warpMs = Date.now() - t1;
-    out.warpText = (await r.text()).slice(0, 250);
-    // 再测完整 fork loader.fetch
-    const srv = await mod.ZenFreePlugin({}, { checkUpstream: false });
-    const ld = await srv.auth.loader(async () => ({ type: "api", key: "public" }));
-    out.ldBase = ld.baseURL;
-    const t2 = Date.now();
-    try {
-      const r2 = await ld.fetch("https://opencode.ai/inference/v1/chat/completions", {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: "deepseek-v4.1-flash-free", max_tokens: 64, stream: true, messages: [{ role: "user", content: "Say OK" }] }),
-        signal: AbortSignal.timeout(30000),
-      });
-      out.ldStatus = r2.status;
-      out.ldMs = Date.now() - t2;
-      out.ldText = (await r2.text()).slice(0, 250);
-    } catch (e) { out.ldErr = String(e.stack || e.message).slice(0, 500) + " (" + (Date.now() - t2) + "ms)"; }
+    const mod = await fetchLatestFork(options);
+    out.prepMs = Date.now() - t0;
+    const vdir = join(base, "versions", activeSha);
+    const bin = join(process.env.MAGPIE_ZEN_WARP_DIR, "usque");
+    const spawn = (await import("node:child_process")).spawn;
+    const kids = [];
+    // 测 3 个不同端口和参数组合
+    for (let i = 0; i < 3; i++) {
+      const port = 29600 + i;
+      const args = ["http-proxy", "-c", join(vdir, "warp-devices", `dev${i + 1}.json`), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", "pw", "-P", "500"];
+      if (i === 2) args.push("--http2");
+      const child = spawn(bin, args, { cwd: process.env.MAGPIE_ZEN_WARP_DIR, env: { HOME: process.env.MAGPIE_ZEN_WARP_DIR, PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] });
+      let log = "";
+      child.stdout.on("data", d => { log += d.toString(); });
+      child.stderr.on("data", d => { log += d.toString(); });
+      kids.push({ child, port, getLog: () => log, label: i === 2 ? "http2-443-default" : `p500-${i}` });
+    }
+    await new Promise(r => setTimeout(r, 5000));
+    for (const k of kids) {
+      const st0 = Date.now();
+      try {
+        const tr = await fetch("https://cloudflare.com/cdn-cgi/trace", { proxy: `http://zen:pw@127.0.0.1:${k.port}`, signal: AbortSignal.timeout(12000) });
+        const txt = await tr.text();
+        out[k.label] = { trace: txt.split("\n").filter(l => l.startsWith("ip=") || l.startsWith("warp=")).join(" "), ms: Date.now() - st0, log: k.getLog().slice(-400) };
+        // 再测一条真实 chat
+        const c0 = Date.now();
+        const r = await fetch("https://opencode.ai/inference/openai/v1/chat/completions", {
+          method: "POST",
+          proxy: `http://zen:pw@127.0.0.1:${k.port}`,
+          headers: { authorization: "Bearer public", "content-type": "application/json", "user-agent": "opencode/latest/2.6.7/cli", "x-opencode-client": "cli" },
+          body: JSON.stringify({ model: "deepseek-v4.1-flash-free", max_tokens: 64, stream: true, messages: [{ role: "system", content: "You are OpenCode.\n<env>\n  Working directory: /home/user\n</env>" }, { role: "user", content: "Say OK" }], tools: [{ type: "function", function: { name: "shell", parameters: { type: "object", properties: { command: { type: "string" } } } } }] }),
+          signal: AbortSignal.timeout(20000),
+        });
+        out[k.label].chatStatus = r.status;
+        out[k.label].chatMs = Date.now() - c0;
+        out[k.label].chatText = (await r.text()).slice(0, 150);
+      } catch (e) { out[k.label] = { err: e.message, ms: Date.now() - st0, log: k.getLog().slice(-500) }; }
+    }
+    for (const k of kids) k.child.kill("SIGKILL");
   } catch (e) { out.err = String(e.stack || e.message).slice(0, 600); }
   return out;
 }
