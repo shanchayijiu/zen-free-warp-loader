@@ -28,9 +28,20 @@ function runtimeBase(options) {
 }
 
 async function ghFetch(url, token, extra = {}) {
-  const headers = { "user-agent": "zen-free-warp-loader", accept: "application/vnd.github+json", ...(extra.headers || {}) };
-  if (token) headers.authorization = `Bearer ${token}`;
-  const r = await fetch(url, { ...extra, headers, signal: AbortSignal.timeout(90000), redirect: "follow" });
+  let cur = url, authTok = token;
+  let r;
+  // 手动跟随重定向：跨域跳 codeload 时去掉 Authorization 头（预签名 URL 自带鉴权，Bun 默认跨域不转发 auth）
+  for (let hop = 0; hop < 6; hop++) {
+    const headers = { "user-agent": "zen-free-warp-loader", accept: "application/vnd.github+json", ...(extra.headers || {}) };
+    if (authTok) headers.authorization = `Bearer ${authTok}`;
+    r = await fetch(cur, { ...extra, headers, signal: AbortSignal.timeout(90000), redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(r.status)) break;
+    const loc = r.headers.get("location");
+    if (!loc) break;
+    try { await r.body?.cancel(); } catch {}
+    cur = new URL(loc, cur).href;
+    authTok = null;
+  }
   if (!r.ok) {
     const body = await r.text().catch(() => "");
     throw new Error(`GitHub HTTP ${r.status} for ${url.replace(/\/repos\/[^/]+\/[^/]+/, "/repos/<repo>")}: ${body.slice(0, 200)}`);
