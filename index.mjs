@@ -308,24 +308,34 @@ async function selftestRun() {
   const { spawn } = await import("node:child_process");
   const usque = "/data/magpie/zen-free-warp-runtime/usque-bin/usque";
   const dir = dirname(activeEntryFile || "");
-  const port = 58500 + Math.floor(Math.random() * 200);
+  const port = 58600 + Math.floor(Math.random() * 200);
   const pw = "testpw123";
-  const child = spawn(usque, ["http-proxy", "--http2", "-F", "-P", "443", "-c", join(dir, "warp-devices", "dev15.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(usque, ["http-proxy", "-P", "500", "-c", join(dir, "warp-devices", "dev16.json"), "-b", "127.0.0.1", "-p", String(port), "-u", "zen", "-w", pw], { stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   child.stderr.on("data", c => { log += c.toString(); });
-  child.stdout.on("data", c => { log += "[OUT]" + c.toString(); });
   await new Promise(r => { child.stderr.on("data", c => { if (c.toString().includes("HTTP proxy listening")) r(); }); setTimeout(r, 8000); });
   const px = `http://zen:${pw}@127.0.0.1:${port}`;
-  out.res = {};
-  for (const u of ["https://www.cloudflare.com/cdn-cgi/trace", "https://api64.ipify.org?format=json", "https://opencode.ai/cdn-cgi/trace"]) {
+  const targets = [
+    ["cf-v6", "https://[2606:4700:4700::1111]/cdn-cgi/trace", "www.cloudflare.com"],
+    ["oc-v6-1", "https://[2606:4700::6812:a42]/cdn-cgi/trace", "opencode.ai"],
+    ["oc-v6-2", "https://[2606:4700::6812:b42]/cdn-cgi/trace", "opencode.ai"],
+  ];
+  for (const [k, u, sni] of targets) {
     try {
-      const r = await fetch(u, { proxy: px, signal: AbortSignal.timeout(15000) });
-      out.res[u.split("/")[2]] = r.status + " " + (await r.text()).replace(/\n/g, ",").slice(0, 140);
-    } catch (e) { out.res[u.split("/")[2]] = "ERR " + String(e?.message || e).slice(0, 90); }
+      const r = await fetch(u, { proxy: px, headers: { host: sni }, tls: { serverName: sni, rejectUnauthorized: false }, signal: AbortSignal.timeout(20000) });
+      out[k] = r.status + " " + (await r.text()).replace(/\n/g, ",").slice(0, 200);
+    } catch (e) { out[k] = "ERR " + String(e?.message || e).slice(0, 100); }
   }
+  // POST via IPv6 literal with SNI
+  try {
+    const body = { model: "mimo-v2.6-flash-free", max_tokens: 32, stream: true, messages: [{ role: "system", content: "<env>\n  Working directory: /tmp/test\n</env>" }, { role: "user", content: "Reply OK" }], tools: ["edit","glob","grep","read","shell"].map(n => ({ type: "function", function: { name: n, description: n, parameters: { type: "object", properties: { path: { type: "string" } } } } })) };
+    const t0 = Date.now();
+    const r = await fetch("https://[2606:4700::6812:a42]/inference/openai/v1/chat/completions", { method: "POST", proxy: px, headers: { host: "opencode.ai", "content-type": "application/json", "authorization": "Bearer public", "user-agent": "opencode/2.6.7", "x-opencode-client": "cli" }, tls: { serverName: "opencode.ai", rejectUnauthorized: false }, body: JSON.stringify(body), signal: AbortSignal.timeout(25000) });
+    out.postV6 = `${Date.now() - t0}ms ` + r.status + " " + (await r.text()).slice(0, 200);
+  } catch (e) { out.postV6Err = String(e?.message || e).slice(0, 150); }
   try { child.kill("SIGKILL"); } catch {}
-  out.log = log.slice(-1500);
-  throw new Error("SELFTEST12 " + JSON.stringify(out));
+  out.log = log.slice(-600);
+  throw new Error("SELFTEST13 " + JSON.stringify(out));
 }
 
 let loadedModHookCache = { mod: null, promise: null };
