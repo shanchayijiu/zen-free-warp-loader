@@ -197,8 +197,10 @@ function triggerLoad(options, force = false) {
 export async function ZenFreePlugin(input, options) {
   config = options || {};
   // 合理默认池规模（尊重外部已显式设置的 env）
-  if (!process.env.MAGPIE_ZEN_WARP_POOL) process.env.MAGPIE_ZEN_WARP_POOL = "16";
-  if (!process.env.MAGPIE_ZEN_WARP_OVERFLOW) process.env.MAGPIE_ZEN_WARP_OVERFLOW = "2";
+  if (options?.poolSize) process.env.MAGPIE_ZEN_WARP_POOL = String(options.poolSize);
+  if (!process.env.MAGPIE_ZEN_WARP_POOL) process.env.MAGPIE_ZEN_WARP_POOL = "8";
+  if (options?.overflow !== undefined) process.env.MAGPIE_ZEN_WARP_OVERFLOW = String(options.overflow);
+  if (!process.env.MAGPIE_ZEN_WARP_OVERFLOW) process.env.MAGPIE_ZEN_WARP_OVERFLOW = "1";
   cleanupOrphanUsque();
 
   const forwardOpts = { ...options };
